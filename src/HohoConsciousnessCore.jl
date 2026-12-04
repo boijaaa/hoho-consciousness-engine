@@ -794,12 +794,20 @@ function shortest_odd_cycle(
 
     haskey(previous, goal) || return OverlapConstraint[conflict]
 
-    edges = OverlapConstraint[conflict]
+    # [Fix 2] 二重被覆上の最短閉歩道は、橋の往復などで同じedgeを2回通ることがある。
+    # Z₂では偶数回通ったedgeは打ち消し合うので、奇数回通ったedgeだけを残す。
+    # conflict_index は探索対象外なので必ず1回だけ出現する。
+    counts = Dict{Int, Int}()
     state = goal
     while state != start
         prior, index = previous[state]
-        push!(edges, overlaps[index])
+        counts[index] = get(counts, index, 0) + 1
         state = prior
+    end
+
+    edges = OverlapConstraint[conflict]
+    for index in sort(collect(keys(counts)))
+        isodd(counts[index]) && push!(edges, overlaps[index])
     end
     return edges
 end
@@ -808,14 +816,12 @@ end
 閉路から (structure, cycle_key, gist_key) を作る。
 """
 function cycle_identity(edges::Vector{OverlapConstraint})
-    first_twist = Dict{Tuple{Symbol, Symbol, Symbol}, Bool}()
-    for edge in edges
-        lo, hi = canonical_pair(edge)
-        key = (lo, hi, edge.relation)
-        haskey(first_twist, key) || (first_twist[key] = edge.twist)
-    end
-
-    structure = sort(CycleEdge[(k[1], k[2], k[3], t) for (k, t) in first_twist])
+    # [Fix 2] (lo, hi, relation, twist) 単位で一意化する。
+    # 同じ (lo, hi, relation) に twist=false と twist=true が並んだ直接矛盾を
+    # 長さ1に潰さず、長さ2の閉路として保つ。
+    structure = sort(unique(CycleEdge[
+        (canonical_pair(edge)..., edge.relation, edge.twist) for edge in edges
+    ]))
 
     cycle_key = stable_signature(
         "ODD_CYCLE|" * join(["$(a)|$(b)|$(r)" for (a, b, r, _) in structure], ";")
@@ -1406,6 +1412,8 @@ end
 const DEFAULT_COMMITMENTS = CoreCommitment[
     CoreCommitment(:equal_treatment, "所属感情がどれだけ低い対象でも、扱いの差に上限を設ける。"),
     CoreCommitment(:bounded_dehumanization, "非人間化チャンネルは、panicがどれだけ強くても絶対上限を超えない。"),
+    # [Fix 4] constitutional_check が実際に強制している3つ目の規則を宣言にも含める。
+    CoreCommitment(:anti_moralized_dehumanization, "高い道徳化と非人間化が同時発火したとき、道徳による非人間化の正当化を許さない。"),
 ]
 
 
@@ -1648,7 +1656,7 @@ function ScarSelf()
         ResurrectionTrace[],
         "自己はまだ接着障害によって再構成されていない。",
         empty_signature,
-        DEFAULT_COMMITMENTS,
+        copy(DEFAULT_COMMITMENTS),   # [Fix 4] 全インスタンスで同じVectorを共有しない
     )
 end
 
@@ -1880,6 +1888,14 @@ function defense_fingerprint(defense::DefenseTrace)
         parts,
         "suppression=$(round(defense.input_suppression_pressure; digits = 6))",
     )
+
+    # [Fix 3] 慣れ(familiarities)と防衛の癖の重み(habit_weight)も自己署名へ反映する。
+    push!(
+        parts,
+        "familiarities=" *
+        join(string.(round.(defense.familiarities; digits = 6)), ","),
+    )
+    push!(parts, "habit_weight=$(round(defense.habit_weight; digits = 6))")
 
     return stable_signature(join(parts, "|"))
 end
@@ -2188,34 +2204,44 @@ function resurrect!(
         "。この言い訳自体もScar構造へ保存される。"
 
     engine.self.current_self_statement = self_statement
-    engine.self.signature = continuity_signature(engine.self)
+
+    # [Fix 1] continuity_signature は resurrections の件数を含むため、
+    # 先に記録を履歴へ入れた最終状態(要素数+1)で after_signature を1回だけ確定し、
+    # 同じ id・after_signature を持つ同一のtraceを履歴に格納しかつ返す。
+    scar_signatures = [scar.cycle_key for scar in touched_scars]   # [Scar改修 ②]
+    push!(
+        engine.self.resurrections,
+        ResurrectionTrace(
+            "",
+            before,
+            "",
+            scar_signatures,
+            defense.id,
+            self_statement,
+            justification,
+        ),
+    )
+    after = continuity_signature(engine.self)
 
     resurrection_id = stable_signature(
-        "$(before)|$(engine.self.signature)|$(defense.id)"
+        "$(before)|$(after)|$(defense.id)"
     )
 
     trace = ResurrectionTrace(
         resurrection_id,
         before,
-        engine.self.signature,
-        [scar.cycle_key for scar in touched_scars],   # [Scar改修 ②]
+        after,
+        scar_signatures,
         defense.id,
         self_statement,
         justification,
     )
 
-    push!(engine.self.resurrections, trace)
-    engine.self.signature = continuity_signature(engine.self)
+    # 署名が依存するのは件数だけなので、差し替えても after は変わらない。
+    engine.self.resurrections[end] = trace
+    engine.self.signature = after
 
-    return ResurrectionTrace(
-        trace.id,
-        trace.before_signature,
-        engine.self.signature,
-        trace.scar_signatures,
-        trace.defense_id,
-        trace.self_statement,
-        trace.justification,
-    )
+    return trace
 end
 
 
