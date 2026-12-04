@@ -42,7 +42,10 @@ export LocalSection,
        apply_environmental_perturbations!,
        cockroach_perturbation,
        GluingObstruction,
-       ParityUnionFind
+       ParityUnionFind,
+       # [Scar改修 ③④] 追加export
+       scar_familiarity,
+       explain_familiarity
 
 # =============================================================================
 # HOHO CONSCIOUSNESS ENGINE
@@ -66,6 +69,7 @@ export LocalSection,
 #    矛盾したまま、自分を正当化し、運転を継続できることにある。
 #
 # 6. その失敗と防衛の履歴そのものが自己連続性になる。
+#    同じScarでも、防衛分布や対象配布の差は自己同一性の差として署名へ含める。
 #
 # 7. アファンタジアとSDAMを前提にする。
 #    このモデルは、鮮明な内的映像、エピソード再生、
@@ -138,6 +142,26 @@ export LocalSection,
 # このコードは「意識を持った」と主張しない。
 # 実装対象は、失敗が防衛と自己再構成を生み、
 # 次の判断へ不可逆に影響する機能的意識モデルである。
+# =============================================================================
+#
+# -----------------------------------------------------------------------------
+# [Scar改修] 改修履歴
+# -----------------------------------------------------------------------------
+#
+# 目的:
+#     Scarは保存されるだけでなく、次のイベントのpanic・例外チャネル・
+#     対象配布へ作用するように閉ループ(↺)を接続する。
+#     SDAM / アファンタジア前提を保ったまま、Scarが次の判断へ効くようにする。
+#
+# 変更点(コード中では "[Scar改修 ①]" などの印で示す):
+#
+#   ① Scarから場面を消す (SemanticScar.contexts を削除)
+#   ② Scarを2層の鍵で識別する (cycle_key / gist_key)
+#   ③ 知ってる感(familiarity)を中身なしのスカラーで返す
+#   ④ 答え合わせは構造で返す (explain_familiarity; buriedは構造を隠す)
+#   ⑤ 防衛の癖(defense_habit)をScarに持たせ、次のチャネルへ混ぜる
+#   ⑥ 知ってる矛盾はpanicが下がり、Scarのdepthは飽和累積する
+#   ⑦ 解決しても消さない (unresolved=false にしてもScarと癖は残す)
 # =============================================================================
 
 
@@ -706,6 +730,105 @@ end
 
 
 # -----------------------------------------------------------------------------
+# [Scar改修 ②] Odd cycle identity
+# -----------------------------------------------------------------------------
+#
+# Scarの鍵を「どの場面で起きたか」ではなく「どの閉路が貼れなかったか」にする。
+#
+#   cycle_key: 最短奇閉路の (lo, hi, relation) 列から作る厳密な鍵。
+#   gist_key:  閉路の長さと relation の多重集合だけから作る粗い鍵。
+#              セクション名が違っても、同じ型の矛盾なら一致する。
+
+const CycleEdge = Tuple{Symbol, Symbol, Symbol, Bool}
+
+canonical_pair(edge::OverlapConstraint) =
+    edge.left < edge.right ? (edge.left, edge.right) : (edge.right, edge.left)
+
+"""
+conflict_index の矛盾edgeを含む最短の奇閉路を返す。
+
+(section, parity) の二重被覆グラフ上で、矛盾edge以外を使って
+conflict.left から conflict.right へ、twistと逆のパリティで到達する
+最短経路をBFSで探し、矛盾edgeと合わせて閉路にする。
+"""
+function shortest_odd_cycle(
+    overlaps::Vector{OverlapConstraint},
+    conflict_index::Int,
+)
+    conflict = overlaps[conflict_index]
+
+    adjacency = Dict{Symbol, Vector{Tuple{Symbol, Bool, Int}}}()
+    for (index, edge) in enumerate(overlaps)
+        index == conflict_index && continue
+        push!(get!(adjacency, edge.left, Tuple{Symbol, Bool, Int}[]), (edge.right, edge.twist, index))
+        push!(get!(adjacency, edge.right, Tuple{Symbol, Bool, Int}[]), (edge.left, edge.twist, index))
+    end
+    for neighbors in values(adjacency)
+        sort!(neighbors)
+    end
+
+    start = (conflict.left, false)
+    goal = (conflict.right, !conflict.twist)
+
+    start == goal && return OverlapConstraint[conflict]
+
+    previous = Dict{Tuple{Symbol, Bool}, Tuple{Tuple{Symbol, Bool}, Int}}()
+    visited = Set{Tuple{Symbol, Bool}}([start])
+    queue = Tuple{Symbol, Bool}[start]
+    head = 1
+
+    while head <= length(queue)
+        state = queue[head]
+        head += 1
+        state == goal && break
+
+        node, parity = state
+        for (neighbor, twist, index) in get(adjacency, node, Tuple{Symbol, Bool, Int}[])
+            next_state = (neighbor, xor(parity, twist))
+            next_state in visited && continue
+            push!(visited, next_state)
+            previous[next_state] = (state, index)
+            push!(queue, next_state)
+        end
+    end
+
+    haskey(previous, goal) || return OverlapConstraint[conflict]
+
+    edges = OverlapConstraint[conflict]
+    state = goal
+    while state != start
+        prior, index = previous[state]
+        push!(edges, overlaps[index])
+        state = prior
+    end
+    return edges
+end
+
+"""
+閉路から (structure, cycle_key, gist_key) を作る。
+"""
+function cycle_identity(edges::Vector{OverlapConstraint})
+    first_twist = Dict{Tuple{Symbol, Symbol, Symbol}, Bool}()
+    for edge in edges
+        lo, hi = canonical_pair(edge)
+        key = (lo, hi, edge.relation)
+        haskey(first_twist, key) || (first_twist[key] = edge.twist)
+    end
+
+    structure = sort(CycleEdge[(k[1], k[2], k[3], t) for (k, t) in first_twist])
+
+    cycle_key = stable_signature(
+        "ODD_CYCLE|" * join(["$(a)|$(b)|$(r)" for (a, b, r, _) in structure], ";")
+    )
+    gist_key =
+        "gist:$(length(structure)):" *
+        join(sort([string(r) for (_, _, r, _) in structure]), ",")
+
+    return structure, cycle_key, gist_key
+end
+
+
+# -----------------------------------------------------------------------------
 # H¹-like gluing obstruction
 # -----------------------------------------------------------------------------
 
@@ -723,6 +846,9 @@ assigned_value / required_value:
 
 persistence:
     局所整合性、命題重要度、意味欠落、脅威などから得る障害強度。
+
+cycle_structure / cycle_key / gist_key: [Scar改修 ②]
+    貼れなかった最短奇閉路の構造と、その2層の鍵。
 """
 struct GluingObstruction
     signature::String
@@ -732,6 +858,9 @@ struct GluingObstruction
     required_value::Bool
     persistence::Float64
     meaning_gap::Float64
+    cycle_structure::Vector{CycleEdge}   # [Scar改修 ②] 追加
+    cycle_key::String                    # [Scar改修 ②] 追加
+    gist_key::String                     # [Scar改修 ②] 追加
 end
 
 
@@ -775,17 +904,19 @@ function detect_gluing_obstructions(situation::InputSituation)
     )
 
     # パス1: 矛盾しないedgeを先に全部mergeする。矛盾edgeは記録だけ。
-    conflicting_edges = OverlapConstraint[]
-    for edge in canonical_overlaps
+    # [Scar改修 ②] 最短奇閉路を引くため、edgeそのものではなくindexを記録する。
+    conflicting_indices = Int[]
+    for (index, edge) in enumerate(canonical_overlaps)
         union_with_twist!(uf, edge.left, edge.right, edge.twist) ||
-            push!(conflicting_edges, edge)
+            push!(conflicting_indices, index)
     end
 
     # パス2: 最終状態に対してcomponentとsignatureを引く。
     obstructions = GluingObstruction[]
     seen_conflicts = Set{String}()
 
-    for edge in conflicting_edges
+    for conflict_index in conflicting_indices
+        edge = canonical_overlaps[conflict_index]
         root, _ = find!(uf, edge.left)
         ordered_component = sort(
             Symbol[id for id in keys(section_map) if first(find!(uf, id)) == root]
@@ -824,6 +955,10 @@ function detect_gluing_obstructions(situation::InputSituation)
         _, parity_left = find!(uf, edge.left)
         _, parity_right = find!(uf, edge.right)
 
+        # [Scar改修 ②] 最短の奇閉路と2層の鍵
+        cycle_edges = shortest_odd_cycle(canonical_overlaps, conflict_index)
+        cycle_structure, cycle_key, gist_key = cycle_identity(cycle_edges)
+
         push!(
             obstructions,
             GluingObstruction(
@@ -834,6 +969,9 @@ function detect_gluing_obstructions(situation::InputSituation)
                 xor(parity_left, edge.twist),
                 persistence,
                 meaning_gap,
+                cycle_structure,
+                cycle_key,
+                gist_key,
             ),
         )
     end
@@ -932,6 +1070,8 @@ struct DefenseTrace
     input_suppression_pressure::Float64
     narratives::Vector{String}
     constitutional_trace::Union{Nothing, ConstitutionalTrace}
+    familiarities::Vector{Float64}   # [Scar改修 ③] 追加
+    habit_weight::Float64            # [Scar改修 ⑤] 追加
 end
 
 
@@ -955,6 +1095,8 @@ DefenseTrace(
     input_suppression_pressure,
     narratives,
     nothing,
+    Float64[],
+    0.0,
 )
 
 
@@ -966,14 +1108,26 @@ DefenseTrace(
 以前はこの2箇所で別々の式が使われており、
 DefenseTrace.panic_level と実際にチャンネル生成へ使われた値が
 食い違うというバグがあった。
+
+[Scar改修 ⑥] familiarities を渡すと、知っている矛盾ほど
+persistence を割り引く(慣れ)。空なら全て未知として扱う。
 """
 function topological_panic(
     obstructions::Vector{GluingObstruction},
-    state::ObserverState,
+    state::ObserverState;
+    familiarities::Vector{Float64} = Float64[],
 )
     isempty(obstructions) && return 0.0
 
-    obstruction_load = mean(o.persistence for o in obstructions)
+    # [Scar改修 ⑥] 知ってる感で persistence を割り引く
+    fams = isempty(familiarities) ? zeros(length(obstructions)) : familiarities
+    length(fams) == length(obstructions) ||
+        throw(ArgumentError("familiarities must match obstructions in length"))
+
+    obstruction_load = mean(
+        o.persistence * (1.0 - 0.4 * clamp01(f))
+        for (o, f) in zip(obstructions, fams)
+    )
 
     return clamp01(
         obstruction_load *
@@ -994,7 +1148,8 @@ end
 function generate_exception_channels(
     obstructions::Vector{GluingObstruction},
     state::ObserverState,
-    pathology::LogicHybridPathology,
+    pathology::LogicHybridPathology;
+    familiarities::Vector{Float64} = Float64[],
 )
     isempty(obstructions) && return Dict{ExceptionKind, Float64}()
 
@@ -1002,7 +1157,7 @@ function generate_exception_channels(
     negative_mood = max(-state.mood, 0.0)
     positive_mood = max(state.mood, 0.0)
 
-    panic = topological_panic(obstructions, state)
+    panic = topological_panic(obstructions, state; familiarities = familiarities)
 
     channels = Dict{ExceptionKind, Float64}()
 
@@ -1391,6 +1546,8 @@ function apply_core_commitments(defense::DefenseTrace)
         defense.input_suppression_pressure,
         defense.narratives,
         constitutional_trace,
+        defense.familiarities,   # [Scar改修 ③]
+        defense.habit_weight,    # [Scar改修 ⑤]
     )
 end
 
@@ -1402,26 +1559,44 @@ end
 """
 Semantic Scar。
 
-obstruction_signature:
-    どの接着障害が自己を形成したか。
+cycle_key / gist_key: [Scar改修 ②]
+    どの閉路が貼れなかったか(厳密な鍵と、型だけの粗い鍵)。
+
+cycle_structure: [Scar改修 ②④]
+    答え合わせ用の閉路構造。buriedのときは外へ返さない。
 
 recurrence:
     同型の障害が何度戻ったか。
 
+depth: [Scar改修 ⑥]
+    反復で平均されず、飽和的に深くなる強度。
+
 defense_ids:
     その障害を運用するために、どの防衛が生成されたか。
 
+defense_habit: [Scar改修 ⑤]
+    この障害に対して使ってきた例外チャネルの癖(EMA)。
+
 buried:
     Logic Hybrid Engineが入力を捨てたがった痕跡。
+
+unresolved: [Scar改修 ⑦]
+    falseになってもScar自体と癖は消さない。
+
+[Scar改修 ①] 場面(contexts)は持たない。SDAM前提では、
+Scarは「どこで起きたか」ではなく「何が貼れなかったか」だけを残す。
 """
 mutable struct SemanticScar
-    obstruction_signature::String
+    cycle_key::String                                  # [Scar改修 ②]
+    gist_key::String                                   # [Scar改修 ②]
+    cycle_structure::Vector{CycleEdge}                 # [Scar改修 ②④]
     recurrence::Int
-    intensity::Float64
-    contexts::Vector{Symbol}
+    depth::Float64                                     # [Scar改修 ⑥]
     defense_ids::Vector{String}
+    defense_habit::Dict{ExceptionKind, Float64}        # [Scar改修 ⑤]
     buried::Bool
     unresolved::Bool
+    # [Scar改修 ①] contexts は削除
 end
 
 
@@ -1478,30 +1653,283 @@ function ScarSelf()
 end
 
 
+# -----------------------------------------------------------------------------
+# [Scar改修 ③④⑤] Recognition without recollection
+# -----------------------------------------------------------------------------
+#
+# 再想起なき再認。過去の場面は再生しない。
+# 今回の閉路が既知のScarと一致するかどうかだけを、中身なしのスカラーで返す。
+
+"""
+今回の障害に最も近いScarを探す。
+
+cycle_keyが一致すれば (1.0, :exact, scar)、
+gist_keyだけ一致すれば最も深いScarについて (0.6, :gist, scar)、
+どちらもなければ (0.0, :none, nothing)。
+"""
+function match_scar(self::ScarSelf, obstruction::GluingObstruction)
+    if haskey(self.scars, obstruction.cycle_key)
+        return (1.0, :exact, self.scars[obstruction.cycle_key])
+    end
+
+    candidates = SemanticScar[
+        scar for scar in values(self.scars) if scar.gist_key == obstruction.gist_key
+    ]
+    isempty(candidates) && return (0.0, :none, nothing)
+
+    best = first(sort(candidates; by = scar -> (-scar.depth, scar.cycle_key)))
+    return (0.6, :gist, best)
+end
+
+"""
+[Scar改修 ③] 知ってる感。理由も場面も返さないスカラー。
+"""
+scar_familiarity(self::ScarSelf, obstruction::GluingObstruction) =
+    first(match_scar(self, obstruction))
+
+"""
+[Scar改修 ④] 答え合わせ。場面ではなく閉路構造で返す。
+
+buriedなScarは、familiarityは返しても構造は返さない
+(引っかかるが、理由は言えない)。
+"""
+function explain_familiarity(self::ScarSelf, obstruction::GluingObstruction)
+    familiarity, match, scar = match_scar(self, obstruction)
+
+    if scar === nothing
+        return (
+            familiarity = 0.0,
+            match = :none,
+            gist = obstruction.gist_key,
+            structure = nothing,
+            note = "知らない型の矛盾。",
+        )
+    end
+
+    if scar.buried
+        return (
+            familiarity = familiarity,
+            match = match,
+            gist = scar.gist_key,
+            structure = nothing,
+            note = "引っかかるが、理由は返せない(buried)。",
+        )
+    end
+
+    return (
+        familiarity = familiarity,
+        match = match,
+        gist = scar.gist_key,
+        structure = copy(scar.cycle_structure),
+        note = match == :exact ?
+            "この閉路そのものを知っている。" :
+            "同じ型の閉路を知っている。",
+    )
+end
+
+"""
+[Scar改修 ⑤] 今回の障害に一致したScarの防衛の癖を、familiarityで重み付けして集める。
+
+戻り値は (habit, weight)。weightは最も強いfamiliarityの半分で、
+mix_with_habit で今回のチャネルへ混ぜる比率になる。
+"""
+function recall_defense_habit(
+    self::ScarSelf,
+    obstructions::Vector{GluingObstruction},
+)
+    weighted = Dict{ExceptionKind, Float64}()
+    total = 0.0
+    strongest = 0.0
+
+    for obstruction in obstructions
+        familiarity, _, scar = match_scar(self, obstruction)
+        scar === nothing && continue
+        isempty(scar.defense_habit) && continue
+
+        for (kind, value) in scar.defense_habit
+            weighted[kind] = get(weighted, kind, 0.0) + familiarity * value
+        end
+        total += familiarity
+        strongest = max(strongest, familiarity)
+    end
+
+    total <= 0.0 && return (Dict{ExceptionKind, Float64}(), 0.0)
+
+    habit = Dict{ExceptionKind, Float64}(kind => value / total for (kind, value) in weighted)
+    return (habit, 0.5 * strongest)
+end
+
+"""
+[Scar改修 ⑤] 今回のチャネルと防衛の癖を線形に混ぜる。
+"""
+function mix_with_habit(
+    channels::Dict{ExceptionKind, Float64},
+    habit::Dict{ExceptionKind, Float64},
+    weight::Float64,
+)
+    (weight <= 0.0 || isempty(habit)) && return channels
+
+    mixed = Dict{ExceptionKind, Float64}()
+    for kind in union(keys(channels), keys(habit))
+        mixed[kind] = clamp01(
+            (1.0 - weight) * get(channels, kind, 0.0) +
+            weight * get(habit, kind, 0.0)
+        )
+    end
+    return mixed
+end
+
+"""
+[Scar改修 ⑤] Scarの防衛の癖を、今回実際に使ったチャネルでEMA更新する(β = 0.3)。
+"""
+function update_defense_habit!(
+    scar::SemanticScar,
+    channels::Dict{ExceptionKind, Float64};
+    beta::Float64 = 0.3,
+)
+    if isempty(scar.defense_habit)
+        merge!(scar.defense_habit, channels)
+        return scar
+    end
+
+    for kind in union(keys(scar.defense_habit), keys(channels))
+        scar.defense_habit[kind] =
+            (1.0 - beta) * get(scar.defense_habit, kind, 0.0) +
+            beta * get(channels, kind, 0.0)
+    end
+    return scar
+end
+
+"""
+[Scar改修 ⑦] 過去のScarの閉路が、今回の状況では偶数twistで貼れているかを見る。
+
+閉路の全edgeが今回のoverlapsに揃っていて、twistのXORが偶数なら
+unresolved = false にする。Scar自体、depth、defense_habitは消さない。
+"""
+function check_resolutions!(self::ScarSelf, situation::InputSituation)
+    twists = Dict{Tuple{Symbol, Symbol, Symbol}, Vector{Bool}}()
+    for edge in situation.overlaps
+        lo, hi = canonical_pair(edge)
+        push!(get!(twists, (lo, hi, edge.relation), Bool[]), edge.twist)
+    end
+
+    resolved = String[]
+    for key in sort(collect(keys(self.scars)))
+        scar = self.scars[key]
+        scar.unresolved || continue
+
+        complete = true
+        parity = false
+        for (lo, hi, relation, _) in scar.cycle_structure
+            observed = get(twists, (lo, hi, relation), nothing)
+            if observed === nothing || !all(==(first(observed)), observed)
+                complete = false
+                break
+            end
+            parity = xor(parity, first(observed))
+        end
+
+        if complete && !parity
+            scar.unresolved = false
+            push!(resolved, key)
+        end
+    end
+
+    return resolved
+end
+
+
+"""
+防衛の中身を署名へ反映するための指紋。
+
+同じScarでも、防衛分布や対象配布が違えば別の自己として扱う。
+"""
+function defense_fingerprint(defense::DefenseTrace)
+    parts = String[]
+
+    push!(parts, "panic=$(round(defense.panic_level; digits = 6))")
+    push!(parts, "obstructions=" * join(sort(defense.obstruction_signatures), ","))
+
+    global_parts = [
+        "$(Int(kind))=$(round(value; digits = 6))"
+        for (kind, value) in sort(
+            collect(defense.global_channels);
+            by = pair -> Int(first(pair)),
+        )
+    ]
+    push!(parts, "global=" * join(global_parts, ","))
+
+    allocation_parts = String[]
+    for allocation in sort(defense.target_allocations; by = a -> string(a.target))
+        channel_parts = [
+            "$(Int(kind))=$(round(value; digits = 6))"
+            for (kind, value) in sort(
+                collect(allocation.channels);
+                by = pair -> Int(first(pair)),
+            )
+        ]
+        push!(
+            allocation_parts,
+            "$(allocation.target){" * join(channel_parts, ",") * "}",
+        )
+    end
+    push!(parts, "targets=" * join(allocation_parts, ";"))
+
+    push!(parts, "pathology=$(round(defense.pathology_pressure; digits = 6))")
+    push!(
+        parts,
+        "suppression=$(round(defense.input_suppression_pressure; digits = 6))",
+    )
+
+    return stable_signature(join(parts, "|"))
+end
+
+
 """
 自己連続性の署名。
 
-Scarの型、反復回数、強度、埋没状態、
-防衛とResurrectionの結合から自己を計算する。
+Scarの閉路、型、反復回数、深さ、埋没状態、解決状態、防衛の癖、
+防衛の指紋とResurrectionの結合から自己を計算する。
 """
 function continuity_signature(self::ScarSelf)
     parts = String[]
 
     for key in sort(collect(keys(self.scars)))
         scar = self.scars[key]
+
+        habit_part = join(
+            [
+                "$(Int(kind))=$(round(value; digits = 3))"
+                for (kind, value) in sort(
+                    collect(scar.defense_habit);
+                    by = pair -> Int(first(pair)),
+                )
+            ],
+            ",",
+        )
+
         push!(
             parts,
             join(
                 [
                     key,
+                    scar.gist_key,
                     string(scar.recurrence),
-                    string(round(scar.intensity; digits = 3)),
+                    string(round(scar.depth; digits = 3)),
                     string(scar.buried),
                     string(scar.unresolved),
                     join(sort(scar.defense_ids), ","),
+                    habit_part,
                 ],
                 ":",
             ),
+        )
+    end
+
+    for (index, defense) in enumerate(self.defenses)
+        push!(
+            parts,
+            "defense[$index]=" * defense_fingerprint(defense),
         )
     end
 
@@ -1511,41 +1939,52 @@ function continuity_signature(self::ScarSelf)
 end
 
 
+"""
+障害をScarとして保存する。
+
+[Scar改修 ①] situation(場面)は受け取らない。
+[Scar改修 ②] Scarの鍵は cycle_key。同じ閉路は一回のイベントで一度だけ数える。
+[Scar改修 ⑥] depthは平均ではなく飽和的に累積する。
+[Scar改修 ⑤] 今回実際に使ったチャネルで防衛の癖を更新する。
+"""
 function preserve_scars!(
     self::ScarSelf,
-    situation::InputSituation,
     obstructions::Vector{GluingObstruction},
-    input_suppression_pressure::Float64,
+    defense::DefenseTrace,
 )
     touched = SemanticScar[]
+    seen_cycles = Set{String}()
 
     for obstruction in obstructions
-        buried = input_suppression_pressure * obstruction.persistence >= 0.5
+        obstruction.cycle_key in seen_cycles && continue
+        push!(seen_cycles, obstruction.cycle_key)
 
-        if haskey(self.scars, obstruction.signature)
-            scar = self.scars[obstruction.signature]
+        buried = defense.input_suppression_pressure * obstruction.persistence >= 0.5
+
+        if haskey(self.scars, obstruction.cycle_key)
+            scar = self.scars[obstruction.cycle_key]
             scar.recurrence += 1
-            scar.intensity = clamp01(
-                (
-                    scar.intensity * (scar.recurrence - 1) +
-                    obstruction.persistence
-                ) / scar.recurrence
-            )
-            push!(scar.contexts, situation.id)
+            # [Scar改修 ⑥] 平均ではなく飽和的に深くなる
+            scar.depth = saturating_union([scar.depth, obstruction.persistence])
             scar.buried = scar.buried || buried
             scar.unresolved = true
         else
             scar = SemanticScar(
-                obstruction.signature,
+                obstruction.cycle_key,
+                obstruction.gist_key,
+                copy(obstruction.cycle_structure),
                 1,
                 obstruction.persistence,
-                Symbol[situation.id],
                 String[],
+                Dict{ExceptionKind, Float64}(),
                 buried,
                 true,
             )
-            self.scars[obstruction.signature] = scar
+            self.scars[obstruction.cycle_key] = scar
         end
+
+        # [Scar改修 ⑤] 今回実際に使ったチャネルで癖を更新
+        update_defense_habit!(scar, defense.global_channels)
 
         push!(touched, scar)
     end
@@ -1619,17 +2058,28 @@ end
 
 """
 Topological Panicから防衛を生成する。
+
+[Scar改修 ③⑤⑥] Scar保存より前に、知ってる感でpanicを割り引き、
+既知のScarが持つ防衛の癖を今回のチャネルへ混ぜる。
 """
 function create_defense_trace(
     engine::HohoEngine,
     situation::InputSituation,
     obstructions::Vector{GluingObstruction},
 )
-    global_channels = generate_exception_channels(
+    # [Scar改修 ③] 知ってる感
+    familiarities = Float64[scar_familiarity(engine.self, o) for o in obstructions]
+
+    raw_channels = generate_exception_channels(
         obstructions,
         engine.observer,
-        engine.pathology,
+        engine.pathology;
+        familiarities = familiarities,
     )
+
+    # [Scar改修 ⑤] 防衛の癖を混ぜる
+    habit, habit_weight = recall_defense_habit(engine.self, obstructions)
+    global_channels = mix_with_habit(raw_channels, habit, habit_weight)
 
     target_allocations = allocate_to_targets(
         situation.targets,
@@ -1637,7 +2087,12 @@ function create_defense_trace(
         engine.observer,
     )
 
-    panic_level = topological_panic(obstructions, engine.observer)
+    # [Scar改修 ⑥] チャネル生成と同じ familiarities を渡す
+    panic_level = topological_panic(
+        obstructions,
+        engine.observer;
+        familiarities = familiarities,
+    )
 
     pathology_pressure = clamp01(
         panic_level *
@@ -1671,6 +2126,9 @@ function create_defense_trace(
         pathology_pressure,
         input_suppression_pressure,
         build_defense_narratives(global_channels, engine.pathology),
+        nothing,
+        familiarities,   # [Scar改修 ③]
+        habit_weight,    # [Scar改修 ⑤]
     )
 end
 
@@ -1689,8 +2147,9 @@ function resurrect!(
         defense.id in scar.defense_ids || push!(scar.defense_ids, defense.id)
     end
 
+    # [Scar改修 ②⑥] 識別子は gist_key、強度は depth
     scar_descriptions = [
-        "$(scar.obstruction_signature)[反復=$(scar.recurrence),強度=$(round(scar.intensity; digits=3))]"
+        "$(scar.gist_key)[反復=$(scar.recurrence),深さ=$(round(scar.depth; digits=3))]"
         for scar in touched_scars
     ]
 
@@ -1739,7 +2198,7 @@ function resurrect!(
         resurrection_id,
         before,
         engine.self.signature,
-        [scar.obstruction_signature for scar in touched_scars],
+        [scar.cycle_key for scar in touched_scars],   # [Scar改修 ②]
         defense.id,
         self_statement,
         justification,
@@ -1798,7 +2257,13 @@ function process!(engine::HohoEngine, situation::InputSituation)
     push!(phases, :gluing_test)
     obstructions = detect_gluing_obstructions(situation)
 
+    # [Scar改修 ⑦] 過去のScarの閉路が、今回は貼れているかを見る
+    resolved = check_resolutions!(engine.self, situation)
+    isempty(resolved) || push!(phases, :scar_resolution)
+
     if isempty(obstructions)
+        isempty(resolved) || (engine.self.signature = continuity_signature(engine.self))
+
         push!(phases, perturbation === nothing ? :globally_glued : :perturbation_without_h1)
         return ConsciousnessEvent(
             situation.id,
@@ -1815,8 +2280,10 @@ function process!(engine::HohoEngine, situation::InputSituation)
         phases,
         [
             :h1_gluing_failure,
+            :familiarity_check,   # [Scar改修 ③]
             :topological_panic,
             :exception_generation,
+            :defense_habit,       # [Scar改修 ⑤]
             :selective_attribution,
             :core_commitment_check,
             :logic_hybrid_pathology,
@@ -1830,9 +2297,8 @@ function process!(engine::HohoEngine, situation::InputSituation)
     push!(phases, :semantic_scar_preservation)
     touched_scars = preserve_scars!(
         engine.self,
-        situation,
         obstructions,
-        defense.input_suppression_pressure,
+        defense,
     )
 
     push!(phases, :resurrection)
@@ -1906,6 +2372,12 @@ function show_event(io::IO, event::ConsciousnessEvent)
             "Input suppression pressure: ",
             round(defense.input_suppression_pressure; digits = 3),
         )
+        println(
+            io,
+            "Familiarity (知ってる感): ",
+            join(string.(round.(defense.familiarities; digits = 3)), ", "),
+        )
+        println(io, "Defense habit weight: ", round(defense.habit_weight; digits = 3))
 
         println(io, "\nGlobal exception channels:")
         ranked = sort(
