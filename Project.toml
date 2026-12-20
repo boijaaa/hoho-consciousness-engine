@@ -1,6 +1,7 @@
 name = "HohoConsciousness"
 uuid = "0dcac4ce-a26f-4b73-b295-5d9146b575cb"
 authors = ["boijaaa"]
+license = "MIT"
 version = "0.3.0"
 
 [deps]

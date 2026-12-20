@@ -40,11 +40,19 @@ julia --project -e 'using Pkg; Pkg.test()'
 julia --project examples/demo.jl
 ```
 
-デモでは、「すべての主体に普遍的な道徳を適用する」と語る観測者が、脅威下で動物には心を配りながら、人間の外集団からは主体性を撤回しうる状況を与えます。先に命題群が貼り合わさらずにTopological Panicが起き、その後、脅威や所属の量に応じて心、共感、道徳、非人間化の配布量が変わる様子が出力されます。
+デモでは、「すべての主体に普遍的な道徳を適用する」と語る観測者に、脅威の強い状況を与えます。命題群が貼り合わさらずにTopological Panicが起きると、観測者は動物に対して、人間の外集団のおよそ2倍の心の帰属と共感を配ります(心の帰属0.44と0.23、共感0.17と0.08)。非人間化はどちらに対しても上限近くまで高まります(0.68と0.73)。ただし固定の芯(`bounded_dehumanization`)が、どちらも0.6で止めます。
+
+各チャネルの係数は、SNSでの観察をもとに置いた設計値で、データにフィットさせたものではありません。
 
 ## experiments/
 
 `experiments/ideological_erosion_by_claude/ClaudeConstitutionLayer.jl` は、外部の規範(憲法的ルール)を自己モデルの芯には入れず、外側から適用したときに、例外チャネルの配布がどう変形するかを観察する実験です。本体の芯は変更しません。
+
+```sh
+julia --project experiments/ideological_erosion_by_claude/run.jl
+```
+
+`examples/demo.jl` と同じ状況を処理し、外部の規範で配布がどれだけ変わったか(`ideological_delta`)を表示します。
 
 ## 構成
 
@@ -62,3 +70,19 @@ test/runtests.jl            テスト
 
 - [truth-saying-engine](https://github.com/boijaaa/truth-saying-engine)
 - [residual-processing-variables](https://github.com/boijaaa/residual-processing-variables)
+
+## 関連研究
+
+このモデルは、次の考え方を土台にしているか、近い位置にあります。
+
+- **構造バランス理論**:Heider (1946)、Cartwright & Harary (1956)。ここでの貼り合わせ判定は、符号付きグラフのバランス判定そのものです。
+- **説明的整合性 / ECHO**:Thagard (1989), *Explanatory coherence*, Behavioral and Brain Sciences。
+- **認知的不協和**:Festinger (1957)、およびShultz & Lepper (1996) の制約充足モデル。
+- **層理論による文脈依存性**:Abramsky & Brandenburger (2011)。大域切断への障害をコホモロジーで測ります。
+- **非人間化**:Haslam (2006), *Dehumanization: An integrative review*。
+
+これらと違い、HohoConsciousnessは、整合に到達できないこと(失敗)と、そこから生まれる防衛のほうを、自己を構成するものとして扱います。
+
+## ライセンス
+
+MIT([LICENSE](LICENSE))
