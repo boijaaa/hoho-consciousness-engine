@@ -70,6 +70,7 @@ test/runtests.jl            テスト
 
 - [truth-saying-engine](https://github.com/boijaaa/truth-saying-engine)
 - [residual-processing-variables](https://github.com/boijaaa/residual-processing-variables)
+- [Structural-Intervention-Engine](https://github.com/boijaaa/Structural-Intervention-Engine)（SIE）：手で書いた因果グラフで「次に何を変えるか」を探す
 
 ## 関連研究
 

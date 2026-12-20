@@ -121,6 +121,7 @@ Unlike these, HohoConsciousness treats the *failure* to reach coherence, and the
 
 - [truth-saying-engine](https://github.com/boijaaa/truth-saying-engine)
 - [residual-processing-variables](https://github.com/boijaaa/residual-processing-variables)
+- [Structural-Intervention-Engine](https://github.com/boijaaa/Structural-Intervention-Engine) (SIE): explores what to change next in a hand-built causal graph
 
 ## License
 
