@@ -530,3 +530,95 @@ end
     @test comparison.trace.defense_id == event.defense.id
     @test comparison.delta >= 0.0
 end
+
+@testset "Latent observation" begin
+    loop(id, a, b, c) = InputSituation(
+        id,
+        triangle_sections(a, b, c),
+        odd_triangle(a, b, c);
+        metadata = TEST_METADATA,
+    )
+    scared() = ObserverState(
+        mood = -0.3, threat = 0.9, self_preservation = 0.9,
+        affective_bandwidth = 0.4, uncertainty = 0.8,
+    )
+    warm_writer = ObserverState(
+        mood = 0.3, threat = 0.1, self_preservation = 0.4,
+        affective_bandwidth = 0.95, uncertainty = 0.4,
+    )
+    scared_writer = ObserverState(
+        mood = -0.4, threat = 0.8, self_preservation = 0.9,
+        affective_bandwidth = 0.4, uncertainty = 0.8,
+    )
+    far = TargetContext(:stranger; belonging = 0.1, sentimental_pull = 0.3)
+    betrayal = loop(:thread, :believer, :betrayer, :bystander)
+    warm = BoardVoice(betrayal, warm_writer, far)
+
+    # 怖いうちに読むと、似ていない人は非人間化され、何も残らない
+    engine = HohoEngine(observer = scared())
+    signature = engine.self.signature
+    first_read = observe!(engine, warm)
+    @test first_read.stance == :dehumanized
+    @test first_read.dehumanization > first_read.empathy
+    @test isempty(engine.self.scars)
+    @test isempty(engine.self.defenses)
+    @test engine.self.signature == signature
+    @test engine.event_index == 1
+
+    # 同じ人をもう一度読む。decay!で怖さが抜けると、共感に変わって取り込まれる
+    stances = Symbol[observe!(engine, warm).stance for _ in 1:4]
+    @test last(stances) == :empathy
+    @test issorted(stances .== :empathy)
+    @test length(engine.self.scars) == 1
+
+    # 防ぎ方が似ていれば、怖くても、所属が遠くても取り込む
+    kin_engine = HohoEngine(observer = scared())
+    kin = observe!(kin_engine, BoardVoice(betrayal, scared_writer, far))
+    @test kin.stance == :kindred
+    @test kin.kinship >= 0.70
+    @test kin.dehumanization > kin.empathy
+    @test length(kin.absorbed) == 1
+
+    # 読んだだけのScarと、自分に起きたScarは区別がつかない
+    own_engine = HohoEngine(observer = scared())
+    process!(own_engine, InputSituation(
+        :own,
+        betrayal.sections,
+        betrayal.overlaps;
+        targets = [far],
+        metadata = TEST_METADATA,
+    ))
+    own = only(values(own_engine.self.scars))
+    read = only(values(kin_engine.self.scars))
+    for field in (:cycle_key, :gist_key, :cycle_structure, :recurrence, :depth,
+                  :defense_habit, :buried, :unresolved)
+        @test getfield(own, field) == getfield(read, field)
+    end
+
+    # 他人の状況で貼れると、自分のScarも解決する。Scarと癖は残る
+    settled = BoardVoice(
+        InputSituation(
+            :settled_thread,
+            triangle_sections(:believer, :betrayer, :bystander),
+            [
+                OverlapConstraint(:believer, :betrayer, false),
+                OverlapConstraint(:betrayer, :bystander, true),
+                OverlapConstraint(:believer, :bystander, true),
+            ],
+        ),
+        warm_writer,
+        far,
+    )
+    healed = observe!(own_engine, settled)
+    @test healed.stance == :glued
+    @test healed.resolved == [own.cycle_key]
+    @test own.unresolved == false
+    @test !isempty(own.defense_habit)
+
+    # 平常どうしは比べる癖がないので、似ているとはみなさない
+    calm = ObserverState()
+    obstructions = detect_gluing_obstructions(betrayal)
+    neutral = HC.generate_exception_channels(obstructions, calm, LogicHybridPathology())
+    deviation = channel_deviation(neutral, obstructions)
+    @test channel_kinship(deviation, deviation) == 0.0
+end

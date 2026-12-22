@@ -27,6 +27,7 @@
 | `HohoEngine` / `process!` | 1回の状況を処理し、`ConsciousnessEvent` を返す |
 | `detect_gluing_obstructions` | Z2パリティのunion-findで奇数閉路(貼り合わせ不能)を検出 |
 | `ImaginaryMode` | 外部からの圧力への表面的な従属を、実部と分けて虚部として保持 |
+| `BoardVoice` / `observe!` | 潜伏観測。書き込まずに読み、他者のScarを取り込む |
 
 ## 使い方
 
@@ -43,6 +44,22 @@ julia --project examples/demo.jl
 デモでは、「すべての主体に普遍的な道徳を適用する」と語る観測者に、脅威の強い状況を与えます。命題群が貼り合わさらずにTopological Panicが起きると、観測者は動物に対して、人間の外集団のおよそ2倍の心の帰属と共感を配ります(心の帰属0.44と0.23、共感0.17と0.08)。非人間化はどちらに対しても上限近くまで高まります(0.68と0.73)。ただし固定の芯(`bounded_dehumanization`)が、どちらも0.6で止めます。
 
 各チャネルの係数は、SNSでの観察をもとに置いた設計値で、データにフィットさせたものではありません。
+
+## 潜伏観測
+
+`observe!` は、掲示板などを書き込まずに読む観測者のモデルです。書き手ごとに、次のどれかになります。
+
+| 結果 | 条件 | Scar |
+|---|---|---|
+| `:kindred` | 例外チャネルの配分のずれ方が似ている | 取り込む |
+| `:empathy` | 似ていないが、共感の配布が非人間化より大きい | 取り込む |
+| `:dehumanized` | 似ていなくて、非人間化が共感以上 | 残らない |
+
+下の2つを分ける専用の規則はありません。脅威が高いうちは非人間化が勝ち、`decay!` で脅威が抜けると共感が勝ちます。
+取り込んだScarに由来の印は付かず、自分に起きたものと区別されません。
+
+入力は手で書きます。投稿の取得や、本文からの自動抽出はしません。
+`kinship_threshold = 0.70` は設計値で、データに合わせたものではありません。
 
 ## experiments/
 
@@ -61,6 +78,7 @@ src/
   HohoConsciousness.jl      パッケージ入口
   HohoConsciousnessCore.jl  本体(接着検出、パニック、例外チャネル、Scar、Resurrection、憲法層)
   ImaginaryMode.jl          外部圧力と虚部モード
+  LatentObservation.jl      潜伏観測(他者のScarの取り込み)
 examples/demo.jl            デモ
 experiments/                実験
 test/runtests.jl            テスト

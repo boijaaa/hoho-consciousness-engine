@@ -20,5 +20,6 @@ _core_source = replace(
 
 Base.include_string(@__MODULE__, _core_source, _CORE_PATH)
 include("ImaginaryMode.jl")
+include("LatentObservation.jl")
 
 end
