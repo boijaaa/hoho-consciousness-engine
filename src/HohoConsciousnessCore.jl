@@ -169,7 +169,16 @@ export LocalSection,
 # Utility
 # -----------------------------------------------------------------------------
 
-clamp01(x::Real) = clamp(Float64(x), 0.0, 1.0)
+"""
+[Fix 6] NaNはclampを素通りし、以後の状態と自己署名まで壊すため、入口で拒否する。
+"""
+function reject_nan(x::Real)
+    value = Float64(x)
+    isnan(value) && throw(ArgumentError("NaN is not a valid intensity"))
+    return value
+end
+
+clamp01(x::Real) = clamp(reject_nan(x), 0.0, 1.0)
 
 """
 Stable FNV-1a signature.
@@ -318,7 +327,7 @@ struct EnvironmentalPerturbation
             clamp01(surprise),
             clamp01(disgust),
             clamp01(threat_load),
-            clamp(Float64(mood_impact), -1.0, 1.0),
+            clamp(reject_nan(mood_impact), -1.0, 1.0),
             clamp01(uncertainty_load),
             clamp01(bandwidth_load),
         )
@@ -398,9 +407,9 @@ struct InputSituation
         overlaps::Vector{OverlapConstraint};
         targets::Vector{TargetContext} = TargetContext[],
         perturbations::Vector{EnvironmentalPerturbation} = EnvironmentalPerturbation[],
-        metadata::Dict{Symbol, Any} = Dict{Symbol, Any}(),
+        metadata::AbstractDict{Symbol} = Dict{Symbol, Any}(),   # [Fix 6] Dict(:a => 0.9) も受け取る
     )
-        new(id, sections, overlaps, targets, perturbations, metadata)
+        new(id, sections, overlaps, targets, perturbations, convert(Dict{Symbol, Any}, metadata))
     end
 end
 
@@ -430,7 +439,7 @@ mutable struct ObserverState
         uncertainty::Real = 0.5,
     )
         new(
-            clamp(Float64(mood), -1.0, 1.0),
+            clamp(reject_nan(mood), -1.0, 1.0),
             clamp01(threat),
             clamp01(self_preservation),
             clamp01(affective_bandwidth),
@@ -478,7 +487,7 @@ struct ObserverDecayProfile
         uncertainty_retention::Real = 0.35,
     )
         new(
-            clamp(Float64(mood_baseline), -1.0, 1.0),
+            clamp(reject_nan(mood_baseline), -1.0, 1.0),
             clamp01(threat_baseline),
             clamp01(self_preservation_baseline),
             clamp01(affective_bandwidth_baseline),
@@ -745,11 +754,14 @@ canonical_pair(edge::OverlapConstraint) =
     edge.left < edge.right ? (edge.left, edge.right) : (edge.right, edge.left)
 
 """
-conflict_index の矛盾edgeを含む最短の奇閉路を返す。
+conflict_index の矛盾edgeから見つかる最短の奇閉路を返す。
 
 (section, parity) の二重被覆グラフ上で、矛盾edge以外を使って
 conflict.left から conflict.right へ、twistと逆のパリティで到達する
 最短経路をBFSで探し、矛盾edgeと合わせて閉路にする。
+
+[Fix 5] 経路が同じsectionを二度通る場合、奇数性はその間の部分閉路だけにある。
+そのときは部分閉路のほうを返すので、戻り値に矛盾edgeが含まれないことがある。
 """
 function shortest_odd_cycle(
     overlaps::Vector{OverlapConstraint},
@@ -767,8 +779,11 @@ function shortest_odd_cycle(
         sort!(neighbors)
     end
 
-    start = (conflict.left, false)
-    goal = (conflict.right, !conflict.twist)
+    # [Fix 5] left/right の書き順で探索の向きが変わると、同じ長さの閉路が複数あるとき
+    # 別の cycle_key になる。向きを辞書順に固定する。
+    start_id, goal_id = canonical_pair(conflict)
+    start = (start_id, false)
+    goal = (goal_id, !conflict.twist)
 
     start == goal && return OverlapConstraint[conflict]
 
@@ -794,21 +809,30 @@ function shortest_odd_cycle(
 
     haskey(previous, goal) || return OverlapConstraint[conflict]
 
-    # [Fix 2] 二重被覆上の最短閉歩道は、橋の往復などで同じedgeを2回通ることがある。
-    # Z₂では偶数回通ったedgeは打ち消し合うので、奇数回通ったedgeだけを残す。
-    # conflict_index は探索対象外なので必ず1回だけ出現する。
-    counts = Dict{Int, Int}()
+    # 経路を start から goal の順に並べる。
+    walk_sections = Symbol[goal_id]
+    walk_edges = Int[]
     state = goal
     while state != start
-        prior, index = previous[state]
-        counts[index] = get(counts, index, 0) + 1
-        state = prior
+        state, index = previous[state]
+        pushfirst!(walk_sections, first(state))
+        pushfirst!(walk_edges, index)
+    end
+
+    # [Fix 5] 最短経路は同じ (section, parity) を二度通らない。よって同じsectionへ
+    # 戻ったときは必ずパリティが違い、その間の部分閉路が奇閉路になる。
+    # 最初に閉じた部分閉路は途中で同じsectionを通らないので、それを返す。
+    # 橋の往復や、貼れている(偶数の)閉路はここで落ちる([Fix 2] の打ち消しを置き換え)。
+    last_seen = Dict{Symbol, Int}()
+    for (position, id) in enumerate(walk_sections)
+        if haskey(last_seen, id)
+            return overlaps[sort(walk_edges[last_seen[id]:(position - 1)])]
+        end
+        last_seen[id] = position
     end
 
     edges = OverlapConstraint[conflict]
-    for index in sort(collect(keys(counts)))
-        isodd(counts[index]) && push!(edges, overlaps[index])
-    end
+    append!(edges, overlaps[sort(walk_edges)])
     return edges
 end
 
@@ -908,6 +932,8 @@ function detect_gluing_obstructions(situation::InputSituation)
             (lo, hi, edge.twist, edge.relation)
         end,
     )
+    # [Fix 5] まったく同じ制約の重複は新しい情報を持たないので、一つにまとめる。
+    unique!(edge -> (canonical_pair(edge)..., edge.twist, edge.relation), canonical_overlaps)
 
     # パス1: 矛盾しないedgeを先に全部mergeする。矛盾edgeは記録だけ。
     # [Scar改修 ②] 最短奇閉路を引くため、edgeそのものではなくindexを記録する。
@@ -2265,6 +2291,11 @@ end
 function process!(engine::HohoEngine, situation::InputSituation)
     phases = Symbol[:local_parsing]
 
+    # [Fix 6] 入力の検査を兼ねるので、エンジンの状態を変える前に行う。
+    # 不正な入力で例外になっても、減衰や event_index だけが進むことはない。
+    # 検出は観測者の状態を参照しないため、ここで行っても結果は同じ。
+    obstructions = detect_gluing_obstructions(situation)
+
     # 1回のprocess!を1時間ステップとみなし、前イベントの一時状態を先に薄める。
     # 初回は「前イベント」が存在しないため減衰させない。
     if engine.event_index > 0
@@ -2281,7 +2312,6 @@ function process!(engine::HohoEngine, situation::InputSituation)
     perturbation !== nothing && push!(phases, :environmental_perturbation)
 
     push!(phases, :gluing_test)
-    obstructions = detect_gluing_obstructions(situation)
 
     # [Scar改修 ⑦] 過去のScarの閉路が、今回は貼れているかを見る
     resolved = check_resolutions!(engine.self, situation)
