@@ -9,7 +9,8 @@ Base.include_dependency(_CORE_PATH)
 _core_source = read(_CORE_PATH, String)
 _core_source = replace(
     _core_source,
-    r"\Amodule\s+HohoConsciousness\s*\n" => "";
+    # 改行は残す。消すとエラー表示の行番号が本体の実際の行とずれる。
+    r"\Amodule[ \t]+HohoConsciousness[ \t]*(?=\r?\n)" => "";
     count = 1,
 )
 _core_source = replace(

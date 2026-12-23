@@ -381,6 +381,7 @@ end
 
     # 橋(m-p)を往復しないと奇閉路に戻れないグラフ。
     # a-m-b の経路は偶数で、奇数性は橋の先の三角形 p-q-r にしかない。
+    # [Fix 5] 貼れている a-m-b はScarに混ぜず、p-q-r だけを返す。
     bridge_overlaps = [
         OverlapConstraint(:a, :b, false),   # 1: 調べる矛盾edge
         OverlapConstraint(:a, :m, false),
@@ -394,7 +395,8 @@ end
     bridge_structure, _, _ = HC.cycle_identity(bridge_cycle)
 
     @test !any((lo, hi) == (:m, :p) for (lo, hi, _, _) in bridge_structure)
-    @test length(bridge_structure) == 6
+    @test length(bridge_structure) == 3
+    @test all(lo in (:p, :q, :r) && hi in (:p, :q, :r) for (lo, hi, _, _) in bridge_structure)
     @test edge_xor(bridge_structure)
 
     # 同じ (left, right, relation) に twist=false と twist=true が並んだ直接矛盾
@@ -623,4 +625,195 @@ end
     neutral = HC.generate_exception_channels(obstructions, calm, LogicHybridPathology())
     deviation = channel_deviation(neutral, obstructions)
     @test channel_kinship(deviation, deviation) == 0.0
+end
+
+
+# =============================================================================
+# [Fix 5] 実行して確かめたScarの性質
+# =============================================================================
+
+flip_edge(edge::OverlapConstraint) =
+    OverlapConstraint(edge.right, edge.left, edge.twist; relation = edge.relation)
+
+graph_situation(ids, overlaps; kwargs...) = InputSituation(
+    :graph,
+    [LocalSection(id, string(id)) for id in ids],
+    overlaps;
+    kwargs...,
+)
+
+cycle_keys(situation) =
+    sort([o.cycle_key for o in detect_gluing_obstructions(situation)])
+
+# 全sectionの次数が2で、一つにつながっている
+function is_simple_cycle(structure)
+    degree = Dict{Symbol, Int}()
+    for (lo, hi, _, _) in structure
+        degree[lo] = get(degree, lo, 0) + 1
+        degree[hi] = get(degree, hi, 0) + 1
+    end
+    all(==(2), values(degree)) || return false
+
+    reached = Set([first(structure)[1]])
+    for _ in structure, (lo, hi, _, _) in structure
+        (lo in reached || hi in reached) && push!(reached, lo, hi)
+    end
+    return length(reached) == length(degree)
+end
+
+@testset "Scar identity does not depend on how the input is written" begin
+    # 同じ長さの奇閉路が複数あるグラフ。left/right の書き順で鍵が変わっていた。
+    ties = [
+        OverlapConstraint(:c, :a, false; relation = :r1),
+        OverlapConstraint(:b, :c, true; relation = :r1),
+        OverlapConstraint(:c, :d, true; relation = :r1),
+        OverlapConstraint(:a, :d, false; relation = :r2),
+        OverlapConstraint(:b, :b, true; relation = :r1),
+        OverlapConstraint(:d, :b, false; relation = :r1),
+    ]
+    ids = [:a, :b, :c, :d]
+    expected = cycle_keys(graph_situation(ids, ties))
+    for mask in 0:(2^length(ties) - 1)
+        flipped = [
+            isodd(mask >> (i - 1)) ? flip_edge(edge) : edge
+            for (i, edge) in enumerate(ties)
+        ]
+        @test cycle_keys(graph_situation(ids, flipped)) == expected
+    end
+    @test cycle_keys(graph_situation(ids, reverse(ties))) == expected
+
+    # 同じedgeを二度書いても、別の矛盾にはならない
+    for edge in ties
+        @test cycle_keys(graph_situation(ids, vcat(ties, edge))) == expected
+        @test cycle_keys(graph_situation(ids, vcat(ties, flip_edge(edge)))) == expected
+    end
+
+    # 同じedgeの重複と自己矛盾(c-c)が重なると、偶数の構造がScarになっていた。
+    duplicated = [
+        OverlapConstraint(:b, :d, true; relation = :r2),
+        OverlapConstraint(:b, :d, true; relation = :r1),
+        OverlapConstraint(:a, :b, true; relation = :r2),
+        OverlapConstraint(:c, :c, true; relation = :r1),
+        OverlapConstraint(:b, :e, true; relation = :r1),
+        OverlapConstraint(:e, :c, true; relation = :r1),
+        OverlapConstraint(:e, :c, true; relation = :r1),
+        OverlapConstraint(:a, :c, false; relation = :r2),
+    ]
+    obstructions = detect_gluing_obstructions(
+        graph_situation([:a, :b, :c, :d, :e], duplicated),
+    )
+    @test !isempty(obstructions)
+    @test all(edge_xor(o.cycle_structure) for o in obstructions)
+    @test all(is_simple_cycle(o.cycle_structure) for o in obstructions)
+end
+
+@testset "Experience changes behavior without replaying scenes" begin
+    contradiction(id, a, b, c) = InputSituation(
+        id,
+        triangle_sections(a, b, c),
+        odd_triangle(a, b, c);
+        targets = test_targets(),
+        metadata = TEST_METADATA,
+    )
+    fresh_engine() = HohoEngine(observer = test_observer(), decay_profile = NO_DECAY)
+
+    unknown = process!(fresh_engine(), contradiction(:first, :a, :b, :c))
+
+    # 100回経験しても、慣れは4割までで止まり、動揺は0にならない。傷は浅くならない。
+    veteran = fresh_engine()
+    depths = Float64[]
+    last_event = unknown
+    for _ in 1:100
+        last_event = process!(veteran, contradiction(:again, :a, :b, :c))
+        push!(depths, only(values(veteran.self.scars)).depth)
+    end
+    @test last_event.defense.panic_level ≈ 0.6 * unknown.defense.panic_level
+    @test issorted(depths)
+    @test depths[2] > depths[1]
+    @test only(values(veteran.self.scars)).recurrence == 100
+
+    # 初めての中身でも、型を知っていれば動揺は中間になる(見れば分かる)
+    same_type = process!(veteran, contradiction(:same_type, :x, :y, :z))
+    @test same_type.defense.familiarities == [0.6]
+    @test same_type.defense.panic_level ≈ 0.76 * unknown.defense.panic_level
+    @test last_event.defense.panic_level < same_type.defense.panic_level <
+          unknown.defense.panic_level
+
+    # 感覚(panic)は状況名に依存せず、Scarは場面を持たない
+    @test !(:contexts in fieldnames(HC.SemanticScar))
+
+    # 解決した矛盾が戻ると、未解決に戻る。慣れは残っている
+    glued = InputSituation(
+        :glued,
+        triangle_sections(:a, :b, :c),
+        [
+            OverlapConstraint(:a, :b, false),
+            OverlapConstraint(:b, :c, true),
+            OverlapConstraint(:a, :c, true),
+        ],
+    )
+    key = only(detect_gluing_obstructions(contradiction(:k, :a, :b, :c))).cycle_key
+    process!(veteran, glued)
+    @test !veteran.self.scars[key].unresolved
+    returned = process!(veteran, contradiction(:returned, :a, :b, :c))
+    @test veteran.self.scars[key].unresolved
+    @test returned.defense.familiarities == [1.0]
+end
+
+@testset "Invalid input does not disturb the engine" begin
+    engine = HohoEngine(observer = test_observer())
+    process!(engine, InputSituation(
+        :known,
+        triangle_sections(:a, :b, :c),
+        odd_triangle(:a, :b, :c);
+        metadata = TEST_METADATA,
+    ))
+
+    snapshot(e) = (
+        [getfield(e.observer, name) for name in fieldnames(ObserverState)],
+        e.event_index,
+        continuity_signature(e.self),
+        e.self.signature,
+    )
+    before = snapshot(engine)
+
+    unknown_section = InputSituation(
+        :unknown_section,
+        triangle_sections(:a, :b, :c),
+        [OverlapConstraint(:a, :missing, true)];
+        perturbations = [cockroach_perturbation()],
+    )
+    nan_metadata = InputSituation(
+        :nan_metadata,
+        triangle_sections(:a, :b, :c),
+        odd_triangle(:a, :b, :c);
+        metadata = Dict(:meaning_gap => NaN),
+    )
+    @test_throws ArgumentError process!(engine, unknown_section)
+    @test snapshot(engine) == before
+    @test_throws ArgumentError process!(engine, nan_metadata)
+    @test snapshot(engine) == before
+
+    # NaNは入口で拒否し、範囲外の値は従来どおり丸める
+    for name in fieldnames(ObserverState)
+        @test_throws ArgumentError ObserverState(; name => NaN)
+    end
+    @test_throws ArgumentError LocalSection(:a, "A"; salience = NaN)
+    @test_throws ArgumentError EnvironmentalPerturbation(:p; mood_impact = NaN)
+    @test_throws ArgumentError ObserverDecayProfile(mood_baseline = NaN)
+    @test ObserverState(threat = Inf, mood = -Inf).threat == 1.0
+
+    # 値の型が揃ったDictもmetadataとして渡せる
+    typed = InputSituation(
+        :typed,
+        triangle_sections(:a, :b, :c),
+        odd_triangle(:a, :b, :c);
+        metadata = Dict(:meaning_gap => 0.9, :self_image_pressure => 0.95),
+    )
+    @test only(detect_gluing_obstructions(typed)).meaning_gap == 0.9
+
+    # エラー表示の行番号が、本体ファイルの実際の行と一致する
+    core_path = joinpath(@__DIR__, "..", "src", "HohoConsciousnessCore.jl")
+    method = only(methods(process!))
+    @test startswith(readlines(core_path)[method.line], "function process!(")
 end
