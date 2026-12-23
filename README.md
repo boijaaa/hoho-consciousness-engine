@@ -98,6 +98,7 @@ The same observer who claims universal morality gives animals about twice the mi
 | `HohoEngine` / `process!` | Processes one situation and returns a `ConsciousnessEvent` |
 | `detect_gluing_obstructions` | Finds odd cycles with a Z2-parity union-find |
 | `ImaginaryMode` | Keeps surface compliance with external pressure separate (imaginary part) from real belief |
+| `BoardVoice` / `observe!` | Latent observation: reads without posting and may take in another person's scar |
 
 ## Related work
 
@@ -115,7 +116,7 @@ Unlike these, HohoConsciousness treats the *failure* to reach coherence, and the
 
 - Experimental research prototype (v0.3.0).
 - The channel weights are design values set from observations of social media. They are not fitted to empirical data.
-- `experiments/` contains exploratory code that is not covered by the tests. Run it with `julia --project experiments/ideological_erosion_by_claude/run.jl`.
+- `experiments/` contains exploratory code. The tests cover only the basic behavior of `ClaudeConstitutionLayer.jl`. Run it with `julia --project experiments/ideological_erosion_by_claude/run.jl`.
 
 ## Related repositories
 

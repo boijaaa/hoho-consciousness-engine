@@ -65,6 +65,8 @@ end
 
 強さではなく配分を比べる。激しく怒る人と静かに諦める人でも、
 配分が同じなら同じ防ぎ方とみなす。
+
+チャネルがひとつも立っていなければ、比べる配分がないので、ずれは0とする。
 """
 function channel_deviation(
     channels::Dict{ExceptionKind, Float64},
@@ -75,7 +77,10 @@ function channel_deviation(
         ObserverState(),
         LogicHybridPathology(),
     )
-    return _channel_shares(channels) .- _channel_shares(neutral)
+    shares = _channel_shares(channels)
+    neutral_shares = _channel_shares(neutral)
+    (iszero(shares) || iszero(neutral_shares)) && return zeros(length(shares))
+    return shares .- neutral_shares
 end
 
 """
@@ -92,6 +97,13 @@ function channel_kinship(
     norm_b = sqrt(sum(abs2, b))
     min(norm_a, norm_b) < floor && return 0.0
     return clamp(sum(a .* b) / (norm_a * norm_b), -1.0, 1.0)
+end
+
+function _overwrite_state!(target::ObserverState, source::ObserverState)
+    for field in fieldnames(ObserverState)
+        setfield!(target, field, getfield(source, field))
+    end
+    return target
 end
 
 _unresolved_keys(self::ScarSelf) =
@@ -165,7 +177,8 @@ function observe!(
     end
 
     if stance === :dehumanized
-        engine.observer = state
+        # process!と同じく、ObserverStateを差し替えずにその場で更新する。
+        _overwrite_state!(engine.observer, state)
         engine.event_index += 1
         return ObservationTrace(
             stance, kinship, empathy, dehumanization, String[], String[],
