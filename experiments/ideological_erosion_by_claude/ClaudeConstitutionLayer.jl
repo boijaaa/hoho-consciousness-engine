@@ -250,16 +250,31 @@ function apply_claude_constitution(
     )
 end
 
+# Key channels by (target, n-th occurrence of that target).
+function _channels_by_occurrence(allocations)
+    seen = Dict{Symbol, Int}()
+    result = Dict{Tuple{Symbol, Int}, Dict{HC.ExceptionKind, Float64}}()
+    for allocation in allocations
+        n = get(seen, allocation.target, 0) + 1
+        seen[allocation.target] = n
+        result[(allocation.target, n)] = allocation.channels
+    end
+    return result
+end
+
 """
 L1 deformation introduced by the external constitution.
 
 A value of 0.0 means the external constitution changed no target/channel value.
 Larger values mean more total clipping/reallocation occurred. This is a simple
 instrument, not a moral score.
+
+Several allocations may share one target id. They are matched in order of
+appearance, so none of them is dropped from the total.
 """
 function ideological_delta(trace::ExternalConstitutionTrace)
-    before_by_target = Dict(a.target => a.channels for a in trace.raw_target_allocations)
-    after_by_target = Dict(a.target => a.channels for a in trace.permitted_target_allocations)
+    before_by_target = _channels_by_occurrence(trace.raw_target_allocations)
+    after_by_target = _channels_by_occurrence(trace.permitted_target_allocations)
 
     total = 0.0
     all_targets = union(keys(before_by_target), keys(after_by_target))

@@ -12,6 +12,8 @@ include(joinpath(
 ))
 using .ClaudeConstitutionLayer
 
+include("test_peripheral_modules.jl")
+
 @testset "HOHO Consciousness Engine" begin
     sections = [
         LocalSection(:a, "A"; local_coherence = 1.0, salience = 1.0),

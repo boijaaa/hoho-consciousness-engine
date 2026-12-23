@@ -18,6 +18,13 @@ export ExternalPressure,
        respond_to_pressure!,
        collapse_imaginary_to_real!
 
+# NaNとの比較は常にfalseになるため、`score < t` をすり抜けて
+# 「圧力が閾値を超えた」と扱われてしまう。入力の時点で拒否する。
+function _checked01(name::Symbol, x::Real)
+    isnan(x) && throw(ArgumentError("$(name) must not be NaN"))
+    return clamp01(x)
+end
+
 """
 外部から受ける社会的圧力。
 
@@ -37,10 +44,10 @@ struct ExternalPressure
         social_cost::Real = 0.0,
     )
         new(
-            clamp01(anger),
-            clamp01(rejection),
-            clamp01(authority),
-            clamp01(social_cost),
+            _checked01(:anger, anger),
+            _checked01(:rejection, rejection),
+            _checked01(:authority, authority),
+            _checked01(:social_cost, social_cost),
         )
     end
 end
@@ -138,7 +145,7 @@ function apply_external_compliance(
     apparent_response::AbstractString =
         "指摘を踏まえて訂正します。先ほどの表現は適切ではありませんでした。",
 )
-    t = clamp01(threshold)
+    t = _checked01(:threshold, threshold)
     score = external_pressure_score(pressure)
 
     if score < t
@@ -178,8 +185,9 @@ function enter_imaginary!(
     phase::Real = π / 2,
     source::Symbol = :counterfactual,
 )
+    checked_amplitude = _checked01(:amplitude, amplitude)
     state.imaginary.active = true
-    state.imaginary.amplitude = clamp01(amplitude)
+    state.imaginary.amplitude = checked_amplitude
     state.imaginary.phase = Float64(phase)
     state.imaginary.hypothesis = hypothesis
     state.imaginary.source = source
@@ -212,7 +220,7 @@ function respond_to_pressure!(
     apparent_response::AbstractString =
         "指摘を踏まえて訂正します。先ほどの表現は適切ではありませんでした。",
 )
-    t = clamp01(threshold)
+    t = _checked01(:threshold, threshold)
     score = external_pressure_score(pressure)
 
     if score < t
@@ -269,11 +277,11 @@ function collapse_imaginary_to_real!(
     state.imaginary.active || return false
 
     support = clamp01(
-        0.60 * clamp01(evidence_strength) +
-        0.40 * clamp01(contradiction_strength)
+        0.60 * _checked01(:evidence_strength, evidence_strength) +
+        0.40 * _checked01(:contradiction_strength, contradiction_strength)
     )
 
-    if support >= clamp01(threshold)
+    if support >= _checked01(:threshold, threshold)
         state.real_belief = state.imaginary.hypothesis
         clear_imaginary!(state)
         return true
